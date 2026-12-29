@@ -21,8 +21,12 @@ export class ConversationAiService {
     private tutorialMode = false;
     private tutorialQsoCount = 0;
     private cqCount = 0;
+    // Bumped when the service moves to a different activation, so replies still
+    // pending for the previous one are dropped instead of landing in the new chat.
+    private session = 0;
 
     enableTutorialMode(): void {
+        this.session++;
         this.tutorialMode = true;
         this.tutorialQsoCount = 0;
         this.activeStationList.value = [];
@@ -31,6 +35,7 @@ export class ConversationAiService {
     }
 
     disableTutorialMode(): void {
+        this.session++;
         this.tutorialMode = false;
         this.tutorialQsoCount = 0;
         this.activeStationList.value = [];
@@ -43,26 +48,30 @@ export class ConversationAiService {
     }
 
     prepareForActivation(activationId: string, historyLength: number): void {
-        const isSameActivation = this.lastActivationId === activationId;
-
-        this.lastActivationId = activationId;
-        this.inQsoWithCallsign = null;
-        this.partialQueryTarget = null;
-        this.hunterLastMessage.clear();
         this.lastProcessedLength = historyLength;
 
-        if (!isSameActivation) {
-            this.activeStationList.value = [];
-            this.cqCount = 0;
-        }
+        // Coming back to the same activation (e.g. from Preferences): the QSO in
+        // progress, hunters and pending replies are all still live in memory.
+        if (this.lastActivationId === activationId) return;
 
-        // Restore from store when no hunters are in memory (page refresh, new session,
-        // or switching back to a different activation that had active hunters)
-        if (this.activeStationList.value.length === 0) {
-            const activation = useActivationStore().getById(activationId);
-            const saved = activation?.activeHunters ?? [];
-            this.activeStationList.value = [...saved];
+        this.session++;
+        this.lastActivationId = activationId;
+        this.partialQueryTarget = null;
+        this.cqCount = 0;
+        this.hunterLastMessage.clear();
+
+        // Page refresh or a different activation: rebuild from what was saved
+        const activation = useActivationStore().getById(activationId);
+        const history = activation?.chatHistory ?? [];
+        this.activeStationList.value = [...(activation?.activeHunters ?? [])];
+        for (const hunter of this.activeStationList.value) {
+            // Their reply never went out — let the activator send the exchange again
+            if (hunter.qsoStep === 'ACTIVATOR_RST') hunter.qsoStep = 'HUNTER_CALL';
+            const last = history.filter(m => m.originator === hunter.callsign).pop();
+            if (last) this.hunterLastMessage.set(hunter.callsign, last.message);
         }
+        this.inQsoWithCallsign =
+            this.activeStationList.value.find(h => h.qsoStep === 'HUNTER_RST')?.callsign ?? null;
     }
 
     getActiveStations(): Station[] {
@@ -72,6 +81,10 @@ export class ConversationAiService {
     sendMessage(message: Message): void {
         const chatStore = useChatStore();
         chatStore.addMessage(message.originator, message.message);
+        // Save here as well as in OperationView, which may not be mounted when a reply lands
+        if (this.lastActivationId) {
+            useActivationStore().saveChatHistory(this.lastActivationId, chatStore.messages);
+        }
     }
 
     private sendHunterMessage(hunter: Station, msg: string, applyErrors = false): void {
@@ -131,21 +144,23 @@ export class ConversationAiService {
             return;
         }
 
-        if (userMessage === '?' && this.inQsoWithCallsign === null) {
+        const wantsRepeat = this.isRepeatRequest(userMessage);
+
+        if (wantsRepeat && this.inQsoWithCallsign === null) {
             const target = this.partialQueryTarget
                 ? this.activeStationList.value.find(s => s.callsign === this.partialQueryTarget)
                 : undefined;
             if (target) {
                 void this.repeatLastMessage(target);
             } else {
-                for (const hunter of [...this.activeStationList.value]) {
+                for (const hunter of this.activeStationList.value) {
                     void this.repeatLastMessage(hunter);
                 }
             }
             return;
         }
 
-        if (userMessage === '?' && this.inQsoWithCallsign) {
+        if (wantsRepeat && this.inQsoWithCallsign) {
             const hunter = this.activeStationList.value.find(s => s.callsign === this.inQsoWithCallsign);
             if (hunter) void this.repeatLastMessage(hunter, true);
             return;
@@ -165,7 +180,9 @@ export class ConversationAiService {
         }
 
         // Fire each hunter's response independently so their random delays don't stack
-        for (const hunter of [...this.activeStationList.value]) {
+        // (copied first: starting a QSO can add waiting hunters to the list)
+        const hunters = this.activeStationList.value.slice();
+        for (const hunter of hunters) {
             if (this.inQsoWithCallsign !== null && this.inQsoWithCallsign !== hunter.callsign) {
                 continue; // Another QSO in progress — stay silent
             }
@@ -237,7 +254,7 @@ export class ConversationAiService {
     }
 
     private async hunterCallIn(hunter: Station): Promise<void> {
-        await this.randomDelay();
+        if (!(await this.replyDelay())) return;
 
         // If a QSO started while we were waiting, stay silent
         if (this.inQsoWithCallsign !== null) return;
@@ -253,7 +270,7 @@ export class ConversationAiService {
     private async repeatLastMessage(hunter: Station, bypassQsoGuard = false): Promise<void> {
         const last = this.hunterLastMessage.get(hunter.callsign);
         if (!last) return;
-        await this.randomDelay();
+        if (!(await this.replyDelay())) return;
         if (!bypassQsoGuard && this.inQsoWithCallsign !== null) return;
         if (bypassQsoGuard && this.inQsoWithCallsign !== hunter.callsign) return;
         this.sendMessage({ originator: hunter.callsign, message: last });
@@ -264,14 +281,14 @@ export class ConversationAiService {
 
         if (hunter.qsoStep === 'HUNTER_CALL') {
             if (this.isCallConfirmationQuery(userMessage, hunterCall)) {
-                await this.randomDelay();
+                if (!(await this.replyDelay())) return;
                 this.sendHunterMessage(hunter, `R R ${hunter.callsign}`, true);
 
             } else if (this.isFullCallInMessage(userMessage, hunterCall)) {
                 this.inQsoWithCallsign = hunter.callsign; // Lock — others go silent
                 this.trySpawnWaitingHunters(); // realistic CQ: queue hunters mid-QSO
                 hunter.qsoStep = 'ACTIVATOR_RST';
-                await this.randomDelay();
+                if (!(await this.replyDelay())) return;
 
                 const rst = this.generateRST();
                 const stateCode = hunter.state.code.toUpperCase();
@@ -291,33 +308,35 @@ export class ConversationAiService {
                     })
                 }
 
+            } else if (this.isAddressingAnotherHunter(userMessage, hunterCall)) {
+                return; // The activator is talking to someone else — stay silent
+
             } else if (
                 this.isExchangeLike(userMessage) &&
                 (this.isPartialCallInMessage(userMessage, hunterCall) || this.isCallsignError(userMessage, hunterCall))
             ) {
-                // If the activator addressed a different valid hunter, stay silent
-                if (this.isAddressingAnotherHunter(userMessage, hunterCall)) return;
-                await this.randomDelay();
-                // Re-check after the delay in case another hunter claimed the QSO while we waited
-                if (this.inQsoWithCallsign !== null && this.inQsoWithCallsign !== hunter.callsign) return;
+                if (!(await this.replyDelay())) return;
+                if (this.isBusyWithAnother(hunter)) return;
                 this.sendHunterMessage(hunter, `NN ${hunterCall}`, true);
 
             } else if (this.isPartialCallInMessage(userMessage, hunterCall)) {
-                await this.randomDelay();
+                if (!(await this.replyDelay())) return;
+                if (this.isBusyWithAnother(hunter)) return;
                 this.sendHunterMessage(hunter, hunterCall, true);
 
             } else if (this.isCallsignError(userMessage, hunterCall)) {
-                await this.randomDelay();
+                if (!(await this.replyDelay())) return;
+                if (this.isBusyWithAnother(hunter)) return;
                 this.sendHunterMessage(hunter, `NN ${hunterCall}`, true);
             }
 
         } else if (hunter.qsoStep === 'HUNTER_RST' && this.isCallConfirmationQuery(userMessage, hunterCall)) {
-            await this.randomDelay();
+            if (!(await this.replyDelay())) return;
             this.sendHunterMessage(hunter, `R R ${hunter.callsign}`, true);
 
         } else if (hunter.qsoStep === 'HUNTER_RST' && userMessage.includes('73')) {
             hunter.qsoStep = 'ACTIVATOR_FINISH';
-            await this.randomDelay();
+            if (!(await this.replyDelay())) return;
 
             this.sendHunterMessage(hunter, 'EE');
             hunter.qsoStep = 'HUNTER_FINISH';
@@ -337,6 +356,18 @@ export class ConversationAiService {
                 void this.hunterCallIn(remainingHunter);
             }
         }
+    }
+
+    // Another hunter may have claimed the QSO while this one was waiting to reply
+    private isBusyWithAnother(hunter: Station): boolean {
+        return this.inQsoWithCallsign !== null && this.inQsoWithCallsign !== hunter.callsign;
+    }
+
+    // "?", "AGN", "AGN?", "PSE AGN", "RPT", optionally wrapped in BK
+    private isRepeatRequest(message: string): boolean {
+        const compact = message.replace(/[\s<>]/g, '');
+        return /^\?+$/.test(compact)
+            || (/^(?:PSE|AGN|RPT|BK|\?)+$/.test(compact) && /AGN|RPT/.test(compact));
     }
 
     private isFullCallInMessage(message: string, callsign: string): boolean {
@@ -422,11 +453,14 @@ export class ConversationAiService {
         return `5${format9(s)}${format9(t)}`;
     }
 
-    private async randomDelay(): Promise<void> {
+    // Resolves false if the service moved to another activation during the wait
+    private async replyDelay(): Promise<boolean> {
+        const session = this.session;
         const ms = this.tutorialMode
             ? 500 + Math.random() * 400
             : Math.random() * 1000 + 1000;
         await new Promise(resolve => setTimeout(resolve, ms));
+        return session === this.session;
     }
 
     private createHunter(callsign?: string): Station {

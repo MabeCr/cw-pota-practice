@@ -21,21 +21,25 @@ const callsign     = ref('')
 const results      = ref<ParkEntry[]>([])
 const selectedPark = ref<ParkEntry | null>(null)
 
-let suppressSearch = false
+function parkLabel(park: ParkEntry): string {
+    return `${park.reference} — ${park.name}`
+}
 
 watch(() => props.activation, (act) => {
-    suppressSearch = true
-    parkQuery.value = act.parkReference ? `${act.parkReference} — ${act.parkName}` : act.parkName
+    // Start with the current park selected so saving other fields keeps it
+    selectedPark.value = act.parkReference
+        ? { reference: act.parkReference, name: act.parkName, states: act.parkState ? [act.parkState] : [] }
+        : null
+    parkQuery.value = selectedPark.value ? parkLabel(selectedPark.value) : act.parkName
     parkState.value = act.parkState ?? ''
     callsign.value  = act.callsign
-    selectedPark.value = null
     results.value = []
 }, { immediate: true })
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(parkQuery, (val) => {
-    if (suppressSearch) { suppressSearch = false; return }
+    if (selectedPark.value && val === parkLabel(selectedPark.value)) return
     selectedPark.value = null
     results.value = []
     if (!val.trim()) return
@@ -55,8 +59,7 @@ function runSearch(query: string) {
 
 function selectPark(park: ParkEntry) {
     selectedPark.value = park
-    suppressSearch = true
-    parkQuery.value = `${park.reference} — ${park.name}`
+    parkQuery.value = parkLabel(park)
     parkState.value = park.states[0] ?? ''
     results.value = []
 }

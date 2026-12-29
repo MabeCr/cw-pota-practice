@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue'
-import { useSettingsStore } from '@/stores/settingsStore'
 import { useRoute, useRouter } from 'vue-router'
 import LogComponent from '@/components/LogComponent.vue'
 import ConversationComponent from '@/components/ConversationComponent.vue'
@@ -14,7 +13,6 @@ const route  = useRoute()
 const router = useRouter()
 const activationStore = useActivationStore()
 const chatStore       = useChatStore()
-const settingsStore   = useSettingsStore()
 
 const activationId = route.params.id as string
 const activation   = computed(() => activationStore.getById(activationId))
@@ -157,6 +155,7 @@ function formatDate(iso: string): string {
       <div class="right-half" data-tutorial="conversation-area">
         <ConversationComponent
           :readonly="!!activation.endedAt"
+          :activation-id="activation.id"
           :park-callsign="activation.callsign"
           :park-state="activation.parkState ?? ''"
           :park-reference="activation.parkReference ?? ''"

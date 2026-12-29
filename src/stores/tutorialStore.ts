@@ -95,6 +95,13 @@ export const useTutorialStore = defineStore('tutorial', {
                     now.setMinutes(now.getMinutes() - 1)
                     const h = String(now.getUTCHours()).padStart(2, '0')
                     const m = String(now.getUTCMinutes()).padStart(2, '0')
+                    // Matching ground truth, so QSO validation doesn't flag these as mistakes
+                    store.addGroundTruth(this.tutorialActivationId, {
+                        callsign: q.theirCall,
+                        rst: '599',
+                        stateCode: q.theirState,
+                        park2parkId: null,
+                    })
                     store.addQso(this.tutorialActivationId, {
                         date: `${h}${m}z`,
                         theirCall: q.theirCall,

@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { MORSE_CODE } from '@/constants/morse'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { buildMorseTimeline, type MorseTimeline } from '@/utils/morseTimeline'
 
 const WPM = 15;
 const FREQUENCY = 600; // Hz — 600 is a typical CW sidetone pitch
@@ -56,7 +57,12 @@ function startNoise(ctx: AudioContext, target: AudioNode): void {
 const VOLUME_KEY = 'cw-pota-volume';
 const MUTED_KEY  = 'cw-pota-muted';
 
-const volume  = ref(parseFloat(localStorage.getItem(VOLUME_KEY) ?? '0.8') || 0.8);
+function loadVolume(): number {
+    const saved = parseFloat(localStorage.getItem(VOLUME_KEY) ?? '');
+    return Number.isFinite(saved) ? saved : 0.8; // 0 is a valid saved volume
+}
+
+const volume  = ref(loadVolume());
 const isMuted = ref(localStorage.getItem(MUTED_KEY) === 'true');
 
 function applyVolume(): void {
@@ -114,11 +120,12 @@ export function useMorse() {
             .map((char) => MORSE_CODE[char] || '')
             .join(' ')
 
-    const playMorse = (text: string, wpm: number = WPM, frequency: number = FREQUENCY): void => {
+    // Returns the timeline being played so callers can keep text in step with the audio
+    const playMorse = (text: string, wpm: number = WPM, frequency: number = FREQUENCY): MorseTimeline => {
         const { ctx, target } = getAudioGraph();
         const settings = useSettingsStore();
         const RAMP_TIME = settings.rampTime / 1000;
-        const dit = 1200 / wpm / 1000;
+        const timeline = buildMorseTimeline(text, wpm);
 
         const oscillator = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -146,61 +153,18 @@ export function useMorse() {
 
         oscillator.start();
 
-        let t = ctx.currentTime;
-
-        // Split a word into prosign tokens (<XX>) or single characters
-        function tokenizeWord(word: string): string[] {
-            const tokens: string[] = [];
-            let i = 0;
-            while (i < word.length) {
-                if (word[i] === '<') {
-                    const end = word.indexOf('>', i);
-                    if (end !== -1) {
-                        tokens.push(word.slice(i, end + 1));
-                        i = end + 1;
-                        continue;
-                    }
-                }
-                tokens.push(word[i]!);
-                i++;
-            }
-            return tokens;
+        const t0 = ctx.currentTime;
+        for (const { start, duration } of timeline.elements) {
+            const on = t0 + start;
+            const off = on + duration;
+            gain.gain.setValueAtTime(0, on);
+            gain.gain.linearRampToValueAtTime(1, on + RAMP_TIME);
+            gain.gain.setValueAtTime(1, off - RAMP_TIME);
+            gain.gain.linearRampToValueAtTime(0, off);
         }
 
-        const words = text.toUpperCase().split(/\s+/).filter(w => w.length > 0);
-
-        words.forEach((word, wi) => {
-            const isLastWord = wi === words.length - 1;
-            const tokens = tokenizeWord(word);
-
-            tokens.forEach((token, ti) => {
-                const isLastToken = ti === tokens.length - 1;
-                const code = MORSE_CODE[token];
-                if (!code) return;
-
-                code.split('').forEach((element, ei) => {
-                    const isLastElement = ei === code.length - 1;
-                    const elementDuration = element === '-' ? dit * 3 : dit;
-
-                    gain.gain.setValueAtTime(0, t);
-                    gain.gain.linearRampToValueAtTime(1, t + RAMP_TIME);
-                    gain.gain.setValueAtTime(1, t + elementDuration - RAMP_TIME);
-                    gain.gain.linearRampToValueAtTime(0, t + elementDuration);
-
-                    t += elementDuration;
-
-                    if (!isLastElement) {
-                        t += dit;
-                    } else if (!isLastToken) {
-                        t += dit * 3;
-                    } else if (!isLastWord) {
-                        t += dit * 7;
-                    }
-                });
-            });
-        });
-
-        oscillator.stop(t + 0.1);
+        oscillator.stop(t0 + timeline.duration + 0.1);
+        return timeline;
     };
 
     const setVolume = (value: number): void => {

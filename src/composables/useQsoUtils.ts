@@ -3,7 +3,8 @@ import { US_STATES } from './../constants/states';
 export function useQsoUtils() {
     const callRegEx: RegExp = new RegExp(/^(?:A[A-L][0-9][A-Z]{1,2}|[KNW][A-Z]{0,1}[0-9][A-Z]{1,3}|[KNW][0-9][A-Z]{1,3})$/i);
 
-    const rstRegEx: RegExp = new RegExp(/^[1-5][1-9][1-9Nn]$/);
+    // N is the CW cut number for 9, so 5NN means 599
+    const rstRegEx: RegExp = new RegExp(/^[1-5][1-9N][1-9N]$/i);
 
     const callsignTypes: string[] =['1x1', '1x2', '1x3', '2x1', '2x2', '2x3'];
     const prefixes: string[]= ["k", "n", "w"];

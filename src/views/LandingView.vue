@@ -1,15 +1,24 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useTutorialStore } from '@/stores/tutorialStore';
+import { useActivationStore } from '@/stores/activationStore';
+import type { Activation } from '@/types/activation';
 
 const router = useRouter();
 const tutorial = useTutorialStore();
+const activationStore = useActivationStore();
+
+// The tutorial creates its own activation and can't run while another is open
+const blockingActivation = ref<Activation | null>(null);
 
 function startActivating() {
   router.push('/operation');
 }
 
 function startTutorial() {
+  blockingActivation.value = activationStore.inProgress[0] ?? null;
+  if (blockingActivation.value) return;
   tutorial.start();
   router.push('/');
 }
@@ -85,12 +94,27 @@ function startTutorial() {
       <button class="tutorial-button" @click="startTutorial">
         {{ tutorial.completed ? 'Revisit the tutorial' : 'Show me how this works' }}
       </button>
+      <p v-if="blockingActivation" class="tutorial-blocked" role="alert">
+        You have an activation in progress. End it first, then start the tutorial.
+        <RouterLink :to="`/operation/${blockingActivation.id}`">Go to {{ blockingActivation.parkName }}</RouterLink>
+      </p>
 
     </div>
   </div>
 </template>
 
 <style scoped>
+.tutorial-blocked {
+  margin: 12px 0 0;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.tutorial-blocked a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .landing-container {
   display: flex;
   justify-content: center;

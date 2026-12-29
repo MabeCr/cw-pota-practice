@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useSettingsStore, type KeyerType } from '@/stores/settingsStore';
 import { useKeyer } from '@/composables/useKeyer';
 import { keyLabel } from '@/utils/keyLabel';
 import { useMobileDetect } from '@/composables/useMobileDetect';
@@ -28,13 +28,12 @@ watch(errorSignal,      () => { emit('delete-word'); });
 
 const isFocused = ref(false);
 
-const keyerTypeLabel = computed(() => {
-    switch (settings.keyerType) {
-        case 'straight':  return 'Straight Key';
-        case 'iambic-a':  return 'Iambic A';
-        case 'iambic-b':  return 'Iambic B';
-    }
-});
+const KEYER_TYPE_LABELS: Record<KeyerType, string> = {
+    'straight': 'Straight Key',
+    'iambic-a': 'Iambic A',
+    'iambic-b': 'Iambic B',
+};
+const keyerTypeLabel = computed(() => KEYER_TYPE_LABELS[settings.keyerType]);
 
 const ditLabel = computed(() => settings.keyerType === 'straight' ? 'Key' : 'Dit');
 const dahLabel = computed(() => settings.keyerType === 'straight' ? 'Key' : 'Dah');

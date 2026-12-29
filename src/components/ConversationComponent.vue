@@ -7,9 +7,12 @@ import KeyerComponent from '@/components/KeyerComponent.vue';
 import GuidedInput from '@/components/GuidedInput.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useQsoGuide } from '@/composables/useQsoGuide';
+import { normalizeProsigns } from '@/utils/prosigns';
+import type { MorseTimeline } from '@/utils/morseTimeline';
 
 const props = defineProps<{
     readonly?: boolean
+    activationId: string
     parkCallsign?: string
     parkState?: string
     parkReference?: string
@@ -28,6 +31,7 @@ const message = ref('');
 const activeHuntersCount = ref(conversationAiService.getActiveStations().length);
 
 const { expectedText, hintLabel, callerCallsigns, onUserSend, onHunterMessage } = useQsoGuide(
+    props.activationId,
     props.parkCallsign ?? settings.callsign,
     props.parkState ?? '',
     props.parkReference ?? '',
@@ -61,27 +65,33 @@ function getHunterColor(originator: string): string {
 // Revealed text for each hunter message, keyed by message index
 const displayedText = reactive<Record<number, string>>({});
 
+// Hunters whose first transmission has finished. Until then the bubble's name is
+// withheld, otherwise it would give away the callsign being copied.
+const identifiedCalls = reactive(new Set<string>());
+
 // Pre-fill history that was already in the store when this component mounted —
 // those messages have already been seen so they should appear instantly.
 chatStore.messages.forEach((msg, index) => {
-  if (msg.originator !== 'You') displayedText[index] = msg.message;
+  if (msg.originator !== 'You') {
+    displayedText[index] = msg.message;
+    identifiedCalls.add(msg.originator);
+  }
 });
 
-function animateMessage(index: number, fullText: string, onComplete?: () => void): void {
+const revealTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function revealAt(seconds: number, fn: () => void): void {
+  const timer = setTimeout(() => { revealTimers.delete(timer); fn(); }, seconds * 1000);
+  revealTimers.add(timer);
+}
+
+// Show each character only once its Morse has finished sounding
+function revealWithAudio(index: number, fullText: string, timeline: MorseTimeline, onComplete: () => void): void {
   displayedText[index] = '';
-  let charIndex = 0;
-
-  function typeNext() {
-    if (charIndex >= fullText.length) {
-      onComplete?.();
-      return;
-    }
-    charIndex++;
-    displayedText[index] = fullText.slice(0, charIndex);
-    setTimeout(typeNext, 80 + Math.random() * 60);
+  for (const { time, length } of timeline.reveals) {
+    revealAt(time, () => { displayedText[index] = fullText.slice(0, length); });
   }
-
-  typeNext();
+  revealAt(timeline.duration, onComplete);
 }
 
 let lastAnimatedIndex = chatStore.messages.length - 1;
@@ -92,9 +102,6 @@ watch(
     for (let i = lastAnimatedIndex + 1; i < newLength; i++) {
       const msg = chatStore.messages[i];
       if (msg && msg.originator !== 'You') {
-        animateMessage(i, msg.message, () => {
-          if (settings.guidedQsos) onHunterMessage(msg.originator);
-        });
         if (!stationAudioCache.has(msg.originator)) {
           const station = conversationAiService.getActiveStations().find(s => s.callsign === msg.originator);
           if (station) {
@@ -102,7 +109,11 @@ watch(
           }
         }
         const audio = stationAudioCache.get(msg.originator);
-        playMorse(msg.message, audio?.wpm, audio?.frequency);
+        const timeline = playMorse(msg.message, audio?.wpm, audio?.frequency);
+        revealWithAudio(i, msg.message, timeline, () => {
+          identifiedCalls.add(msg.originator);
+          if (settings.guidedQsos) onHunterMessage(msg.originator);
+        });
       }
     }
     lastAnimatedIndex = newLength - 1;
@@ -110,11 +121,6 @@ watch(
 );
 
 const chatContainer = useTemplateRef('chatContainer');
-
-function normalizeProsigns(text: string): string {
-    // Standalone "BK" (word boundary) → prosign <BK>
-    return text.replace(/\bBK\b/g, '<BK>');
-}
 
 function sendMessage() {
   if (props.readonly) return;
@@ -139,6 +145,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  revealTimers.forEach(clearTimeout);
   suspendAudio();
 });
 
@@ -174,7 +181,7 @@ watch(
         :class="msg.originator === 'You' ? 'message-self' : 'message-other'"
         :style="msg.originator !== 'You' ? { backgroundColor: getHunterColor(msg.originator) } : {}"
       >
-        <div class="message-name">{{ msg.originator }}</div>
+        <div class="message-name">{{ msg.originator === 'You' || identifiedCalls.has(msg.originator) ? msg.originator : 'Receiving…' }}</div>
         <div class="message-text">{{ msg.originator !== 'You' ? displayedText[index] : msg.message }}</div>
       </div>
     </div>

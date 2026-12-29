@@ -37,8 +37,8 @@ function annotateQso(activation: Activation, qso: QSO): QSO {
     const mode = activation.validationMode
     if (!mode || mode === 'none') return qso
     const gt = findGroundTruth(activation, qso.theirCall)
-    if (!gt) return qso
-    const isCorrect = checkCorrectness(qso, gt)
+    // No match means the callsign was miscopied (or never worked) — that's a mistake too
+    const isCorrect = gt ? checkCorrectness(qso, gt) : false
     if (mode === 'immediate') return { ...qso, correct: isCorrect }
     // completed: reveal only after activation has ended
     return { ...qso, correct: activation.endedAt ? isCorrect : null }

@@ -59,8 +59,8 @@ function toggleP2P() {
 // Shared validation — returns a clean QSO or null
 function buildQso(): QSO | null {
   const call        = newQSO.value.theirCall.toUpperCase().replace(/\s+/g, '')
-  const sentRST     = newQSO.value.sentRST.replace(/\s+/g, '')
-  const receivedRST = newQSO.value.receivedRST.replace(/\s+/g, '')
+  const sentRST     = newQSO.value.sentRST.toUpperCase().replace(/\s+/g, '')
+  const receivedRST = newQSO.value.receivedRST.toUpperCase().replace(/\s+/g, '')
   const state       = newQSO.value.theirState.toUpperCase().replace(/\s+/g, '')
   const park        = isP2P.value ? (newQSO.value.theirPark ?? '').toUpperCase().replace(/\s+/g, '') : ''
 
@@ -219,7 +219,7 @@ watch(() => props.qsoList.length, async () => {
           autocomplete="off" spellcheck="false" autocorrect="off"
           @input="newQSO.theirCall = newQSO.theirCall.toUpperCase()"
           :class="{ error: theirCallError }"
-          @keydown.enter="addQSO"
+          @keydown.enter="submitForm"
           :disabled="readonly"
         />
       </div>

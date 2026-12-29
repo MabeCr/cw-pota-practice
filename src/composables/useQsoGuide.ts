@@ -3,7 +3,7 @@ import { getConversationAiService } from '@/services/conversationAiService'
 import type { Station } from '@/types/station'
 
 export type GuidePhase =
-    | { phase: 'cq' }
+    | { phase: 'cq'; retry?: boolean }
     | { phase: 'wait_hunters' }
     | { phase: 'pick_hunter' }
     | { phase: 'wait_confirm'; hunter: Station }
@@ -12,7 +12,45 @@ export type GuidePhase =
 // Module-level — persists across component unmount/remount (e.g. navigating to
 // Preferences and back). Reset when the activation context changes.
 const _phase = ref<GuidePhase>({ phase: 'cq' })
-let _activationKey = ''
+let _activationId = ''
+
+// Longer than any hunter takes to reply, so silence by then means nobody heard the CQ
+export const CQ_RETRY_MS = 4000
+let _retryTimer: ReturnType<typeof setTimeout> | null = null
+
+function activeStations(): Station[] {
+    return getConversationAiService().getActiveStations()
+}
+
+function isAnyoneCalling(): boolean {
+    return activeStations().some(s => s.qsoStep === 'HUNTER_CALL')
+}
+
+function suggestCqAgainIfSilent(): void {
+    if (_retryTimer) clearTimeout(_retryTimer)
+    _retryTimer = setTimeout(() => {
+        if (_phase.value.phase === 'wait_hunters' && activeStations().length === 0) {
+            _phase.value = { phase: 'cq', retry: true }
+        }
+    }, CQ_RETRY_MS)
+}
+
+// Catch up with anything that happened while the guide wasn't on screen
+function syncPhase(): void {
+    const p = _phase.value
+    const stations = activeStations()
+    const inQso = stations.find(s => s.qsoStep === 'HUNTER_RST')
+    if (inQso) {
+        _phase.value = { phase: 'close', hunter: inQso }
+    } else if (stations.length === 0) {
+        if (p.phase !== 'cq') _phase.value = { phase: 'cq' }
+    } else if (p.phase === 'cq' || p.phase === 'wait_hunters') {
+        if (isAnyoneCalling()) _phase.value = { phase: 'pick_hunter' }
+    } else if ((p.phase === 'wait_confirm' || p.phase === 'close')
+        && !stations.some(s => s.callsign === p.hunter.callsign)) {
+        _phase.value = { phase: isAnyoneCalling() ? 'pick_hunter' : 'wait_hunters' }
+    }
+}
 
 function getGreeting(): string {
     const hour = new Date().getHours()
@@ -40,6 +78,7 @@ function buildResponseText(hunter: Station, activationState: string, activationP
 }
 
 export function useQsoGuide(
+    activationId: string,
     activationCallsign: string,
     activationState: string,
     activationPark: string,
@@ -47,11 +86,11 @@ export function useQsoGuide(
 ) {
     // Reset the guide when a different activation is loaded, but preserve state
     // across same-activation navigations (e.g. switching to Preferences and back).
-    const activationKey = `${activationCallsign}|${activationPark}`
-    if (activationKey !== _activationKey) {
-        _activationKey = activationKey
+    if (activationId !== _activationId) {
+        _activationId = activationId
         _phase.value = { phase: 'cq' }
     }
+    syncPhase()
     const phase = _phase
 
     const expectedText = computed<string>(() => {
@@ -85,7 +124,9 @@ export function useQsoGuide(
 
         switch (p.phase) {
             case 'cq':
-                return 'Step 1: Call CQ to get hunters on the frequency'
+                return p.retry
+                    ? 'No answer yet. Call CQ again'
+                    : 'Step 1: Call CQ to get hunters on the frequency'
             case 'wait_hunters':
                 return 'Waiting for hunters to respond...'
             case 'pick_hunter': {
@@ -104,7 +145,7 @@ export function useQsoGuide(
             }
             case 'wait_confirm':
                 return `Waiting for ${p.hunter.callsign} to send their report...`
-            case 'close':
+            default:
                 return `Close the QSO with ${p.hunter.callsign}${p.hunter.park2parkID ? ' (P2P)' : ''}`
         }
     })
@@ -143,8 +184,12 @@ export function useQsoGuide(
 
         if (p.phase === 'cq' && isAllGreen(message)) {
             phase.value = { phase: 'wait_hunters' }
+            suggestCqAgainIfSilent()
             return
         }
+
+        // They called again without waiting for the prompt — restart the wait
+        if (p.phase === 'wait_hunters') suggestCqAgainIfSilent()
 
         if (p.phase === 'pick_hunter' && isAllGreen(message)) {
             const firstWord = message.trim().toUpperCase().split(/\s+/)[0] ?? ''
@@ -169,7 +214,9 @@ export function useQsoGuide(
         // If a hunter is calling in, we must have sent CQ — advance regardless of whether
         // the guide detected the send (guards against BK normalisation gaps or timing issues)
         if (p.phase === 'wait_hunters' || p.phase === 'cq') {
-            phase.value = { phase: 'pick_hunter' }
+            if (isAnyoneCalling()) phase.value = { phase: 'pick_hunter' }
+            // The last hunter's sign-off, with nobody left on frequency
+            else if (activeStations().length === 0) phase.value = { phase: 'cq' }
             return
         }
 
