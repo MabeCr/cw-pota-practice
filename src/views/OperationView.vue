@@ -1,59 +1,27 @@
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LogComponent from '@/components/LogComponent.vue'
 import ConversationComponent from '@/components/ConversationComponent.vue'
 import EditActivationDialog from '@/components/EditActivationDialog.vue'
 import { useActivationStore } from '@/stores/activationStore'
-import { useChatStore } from '@/stores/chatStore'
-import { getConversationAiService } from '@/services/conversationAiService'
-import type { QSO } from '@/types/activation'
+import { useTutorialStore } from '@/stores/tutorialStore'
+import { openSavedSession } from '@/session/activationSession'
+import { TUTORIAL_SCRIPT } from '@/session/tutorialScript'
 
 const route  = useRoute()
 const router = useRouter()
 const activationStore = useActivationStore()
-const chatStore       = useChatStore()
 
 const activationId = route.params.id as string
 const activation   = computed(() => activationStore.getById(activationId))
 
-// Load history synchronously so ConversationComponent's watchers see it
-// as the baseline state — prevents replaying old messages or re-triggering the AI.
-if (activation.value) {
-    chatStore.loadMessages(activation.value.chatHistory)
-    getConversationAiService().prepareForActivation(activationId, activation.value.chatHistory.length)
-} else {
-    void router.replace('/operation')
-}
-
-onBeforeUnmount(() => {
-    activationStore.saveChatHistory(activationId, chatStore.messages)
-})
-
-// Keep chat history in sync on every new message
-watch(() => chatStore.messages.length, () => {
-    activationStore.saveChatHistory(activationId, chatStore.messages)
-})
-
-function onAddQso(qso: QSO) {
-    activationStore.addQso(activationId, qso)
-}
-
-function onUpdateQso(index: number, qso: QSO) {
-    activationStore.updateQso(activationId, index, qso)
-}
-
-function onDeleteQso(index: number) {
-    activationStore.deleteQso(activationId, index)
-}
+const session = openSavedSession(activationId, useTutorialStore().isActive ? TUTORIAL_SCRIPT : undefined)
+if (!session) void router.replace('/operation')
 
 function toggleActivation() {
-    if (!activation.value) return
-    if (activation.value.endedAt) {
-        activationStore.reopenActivation(activationId)
-    } else {
-        activationStore.endActivation(activationId)
-    }
+    if (session?.readonly) session.reopen()
+    else session?.end()
 }
 
 const editDialogOpen = ref(false)
@@ -93,7 +61,7 @@ function formatDate(iso: string): string {
 </script>
 
 <template>
-  <div v-if="activation" class="operation-root">
+  <div v-if="activation && session" class="operation-root">
 
     <div class="activation-bar">
       <div class="activation-info">
@@ -147,19 +115,13 @@ function formatDate(iso: string): string {
           :qso-list="activation.qsoList"
           :validation-mode="activation.validationMode"
           :readonly="!!activation.endedAt"
-          @add-qso="onAddQso"
-          @update-qso="onUpdateQso"
-          @delete-qso="onDeleteQso"
+          @add-qso="session.addQso($event)"
+          @update-qso="(index, qso) => session!.updateQso(index, qso)"
+          @delete-qso="session.deleteQso($event)"
         />
       </div>
       <div class="right-half" data-tutorial="conversation-area">
-        <ConversationComponent
-          :readonly="!!activation.endedAt"
-          :activation-id="activation.id"
-          :park-callsign="activation.callsign"
-          :park-state="activation.parkState ?? ''"
-          :park-reference="activation.parkReference ?? ''"
-        />
+        <ConversationComponent :session="session" />
       </div>
     </div>
 

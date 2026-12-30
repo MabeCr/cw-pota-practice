@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { useSettingsStore } from './settingsStore'
 import { useActivationStore } from './activationStore'
-import { getConversationAiService } from '@/services/conversationAiService'
+import { closeSavedSession } from '@/session/activationSession'
 
 const COMPLETED_KEY = 'cw-pota-tutorial-completed'
 
@@ -81,7 +81,6 @@ export const useTutorialStore = defineStore('tutorial', {
             const settings = useSettingsStore()
             this.prevGuidedQsos = settings.guidedQsos
             settings.setGuidedQsos(true)
-            getConversationAiService().enableTutorialMode()
             this.currentStep = 0
             this.isActive = true
         },
@@ -171,10 +170,10 @@ export const useTutorialStore = defineStore('tutorial', {
             const settings = useSettingsStore()
             settings.setGuidedQsos(this.prevGuidedQsos)
             if (this.tutorialActivationId) {
+                closeSavedSession()
                 useActivationStore().deleteActivation(this.tutorialActivationId)
                 this.tutorialActivationId = null
             }
-            getConversationAiService().disableTutorialMode()
             this.isActive = false
             this.completed = true
             this.pendingParkRef  = ''

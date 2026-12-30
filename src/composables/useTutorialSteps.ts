@@ -1,4 +1,3 @@
-import { useChatStore } from '@/stores/chatStore'
 import { useActivationStore } from '@/stores/activationStore'
 import { useTutorialStore } from '@/stores/tutorialStore'
 import { isValidCallsign } from '@/utils/callsign'
@@ -20,6 +19,13 @@ export interface TutorialStepDef {
     blockBackground?: boolean
     // When blockBackground is true, allow the spotlit element to remain interactive.
     allowInteraction?: boolean
+}
+
+// "EE" is the last thing a hunter sends
+function hasSignedOff(tutorialActivationId: string | null, callsign: string): boolean {
+    if (!tutorialActivationId) return false
+    const chat = useActivationStore().getById(tutorialActivationId)?.chatHistory ?? []
+    return chat.some(m => m.originator === callsign && m.message === 'EE')
 }
 
 export const TUTORIAL_STEPS: TutorialStepDef[] = [
@@ -155,10 +161,8 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
         placement: 'left',
         blockBackground: true,
         allowInteraction: true,
-        canAdvance({ tutorialActivationId: _ }) {
-            return useChatStore().messages.some(
-                m => m.originator === 'N9MET' && m.message === 'EE'
-            )
+        canAdvance({ tutorialActivationId }) {
+            return hasSignedOff(tutorialActivationId, 'N9MET')
         },
     },
     // 14 — LOG_QSO
@@ -203,10 +207,8 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
         placement: 'left',
         blockBackground: true,
         allowInteraction: true,
-        canAdvance({ tutorialActivationId: _ }) {
-            return useChatStore().messages.some(
-                m => m.originator === 'KM4BE' && m.message === 'EE'
-            )
+        canAdvance({ tutorialActivationId }) {
+            return hasSignedOff(tutorialActivationId, 'KM4BE')
         },
     },
     // 18 — LOG_TENTH

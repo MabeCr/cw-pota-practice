@@ -1,5 +1,5 @@
-import { ref, computed, type Ref } from 'vue'
-import { getConversationAiService } from '@/services/conversationAiService'
+import { computed, type Ref } from 'vue'
+import type { ActivationSession } from '@/session/activationSession'
 import type { Station } from '@/types/station'
 
 export type GuidePhase =
@@ -9,48 +9,8 @@ export type GuidePhase =
     | { phase: 'wait_confirm'; hunter: Station }
     | { phase: 'close'; hunter: Station }
 
-// Module-level — persists across component unmount/remount (e.g. navigating to
-// Preferences and back). Reset when the activation context changes.
-const _phase = ref<GuidePhase>({ phase: 'cq' })
-let _activationId = ''
-
 // Longer than any hunter takes to reply, so silence by then means nobody heard the CQ
 export const CQ_RETRY_MS = 4000
-let _retryTimer: ReturnType<typeof setTimeout> | null = null
-
-function activeStations(): Station[] {
-    return getConversationAiService().getActiveStations()
-}
-
-function isAnyoneCalling(): boolean {
-    return activeStations().some(s => s.qsoStep === 'HUNTER_CALL')
-}
-
-function suggestCqAgainIfSilent(): void {
-    if (_retryTimer) clearTimeout(_retryTimer)
-    _retryTimer = setTimeout(() => {
-        if (_phase.value.phase === 'wait_hunters' && activeStations().length === 0) {
-            _phase.value = { phase: 'cq', retry: true }
-        }
-    }, CQ_RETRY_MS)
-}
-
-// Catch up with anything that happened while the guide wasn't on screen
-function syncPhase(): void {
-    const p = _phase.value
-    const stations = activeStations()
-    const inQso = stations.find(s => s.qsoStep === 'HUNTER_RST')
-    if (inQso) {
-        _phase.value = { phase: 'close', hunter: inQso }
-    } else if (stations.length === 0) {
-        if (p.phase !== 'cq') _phase.value = { phase: 'cq' }
-    } else if (p.phase === 'cq' || p.phase === 'wait_hunters') {
-        if (isAnyoneCalling()) _phase.value = { phase: 'pick_hunter' }
-    } else if ((p.phase === 'wait_confirm' || p.phase === 'close')
-        && !stations.some(s => s.callsign === p.hunter.callsign)) {
-        _phase.value = { phase: isAnyoneCalling() ? 'pick_hunter' : 'wait_hunters' }
-    }
-}
 
 function getGreeting(): string {
     const hour = new Date().getHours()
@@ -77,37 +37,54 @@ function buildResponseText(hunter: Station, activationState: string, activationP
     return `${hunter.callsign} TU ${greeting} UR 599 599 ${state} ${state} BK`
 }
 
-export function useQsoGuide(
-    activationId: string,
-    activationCallsign: string,
-    activationState: string,
-    activationPark: string,
-    typedMessage: Ref<string>,
-) {
-    // Reset the guide when a different activation is loaded, but preserve state
-    // across same-activation navigations (e.g. switching to Preferences and back).
-    if (activationId !== _activationId) {
-        _activationId = activationId
-        _phase.value = { phase: 'cq' }
+export function useQsoGuide(session: ActivationSession, typedMessage: Ref<string>) {
+    const phase = session.guidePhase
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+    function isAnyoneCalling(): boolean {
+        return session.hunters.some(s => s.qsoStep === 'HUNTER_CALL')
+    }
+
+    function suggestCqAgainIfSilent(): void {
+        if (retryTimer) clearTimeout(retryTimer)
+        retryTimer = setTimeout(() => {
+            if (phase.value.phase === 'wait_hunters' && session.hunters.length === 0) {
+                phase.value = { phase: 'cq', retry: true }
+            }
+        }, CQ_RETRY_MS)
+    }
+
+    // Catch up with anything that happened while the guide wasn't on screen
+    function syncPhase(): void {
+        const p = phase.value
+        const inQso = session.hunters.find(s => s.qsoStep === 'HUNTER_RST')
+        if (inQso) {
+            phase.value = { phase: 'close', hunter: inQso }
+        } else if (session.hunters.length === 0) {
+            if (p.phase !== 'cq') phase.value = { phase: 'cq' }
+        } else if (p.phase === 'cq' || p.phase === 'wait_hunters') {
+            if (isAnyoneCalling()) phase.value = { phase: 'pick_hunter' }
+        } else if ((p.phase === 'wait_confirm' || p.phase === 'close')
+            && !session.hunters.some(s => s.callsign === p.hunter.callsign)) {
+            phase.value = { phase: isAnyoneCalling() ? 'pick_hunter' : 'wait_hunters' }
+        }
     }
     syncPhase()
-    const phase = _phase
 
     const expectedText = computed<string>(() => {
         const p = phase.value
-        const ai = getConversationAiService()
 
         if (p.phase === 'cq') {
-            return `CQ CQ POTA DE ${activationCallsign} K`
+            return `CQ CQ POTA DE ${session.record.callsign} K`
         }
 
         if (p.phase === 'pick_hunter') {
             const firstWord = typedMessage.value.trim().toUpperCase().split(/\s+/)[0] ?? ''
             if (!firstWord) return ''
-            const matched = ai.getActiveStations().find(
+            const matched = session.hunters.find(
                 s => s.callsign.toUpperCase() === firstWord && s.qsoStep === 'HUNTER_CALL',
             )
-            return matched ? buildResponseText(matched, activationState, activationPark) : ''
+            return matched ? buildResponseText(matched, session.record.parkState ?? '', session.record.parkReference) : ''
         }
 
         if (p.phase === 'close') {
@@ -120,7 +97,6 @@ export function useQsoGuide(
 
     const hintLabel = computed<string>(() => {
         const p = phase.value
-        const ai = getConversationAiService()
 
         switch (p.phase) {
             case 'cq':
@@ -132,14 +108,14 @@ export function useQsoGuide(
             case 'pick_hunter': {
                 const firstWord = typedMessage.value.trim().toUpperCase().split(/\s+/)[0] ?? ''
                 const matched = firstWord
-                    ? ai.getActiveStations().find(
+                    ? session.hunters.find(
                           s => s.callsign.toUpperCase() === firstWord && s.qsoStep === 'HUNTER_CALL',
                       )
                     : null
                 if (matched) {
                     return `Working ${matched.callsign}${matched.park2parkID ? ' (P2P)' : ''}`
                 }
-                const calling = ai.getActiveStations().filter(s => s.qsoStep === 'HUNTER_CALL')
+                const calling = session.hunters.filter(s => s.qsoStep === 'HUNTER_CALL')
                 if (calling.length === 0) return 'Hunters are on the way, stand by...'
                 return 'Hunters calling — pick one:'
             }
@@ -155,15 +131,14 @@ export function useQsoGuide(
     const callerCallsigns = computed<string[]>(() => {
         const p = phase.value
         if (p.phase !== 'pick_hunter') return []
-        const ai = getConversationAiService()
         const firstWord = typedMessage.value.trim().toUpperCase().split(/\s+/)[0] ?? ''
         if (firstWord) {
-            const matched = ai.getActiveStations().find(
+            const matched = session.hunters.find(
                 s => s.callsign.toUpperCase() === firstWord && s.qsoStep === 'HUNTER_CALL',
             )
             if (matched) return []
         }
-        return ai.getActiveStations()
+        return session.hunters
             .filter(s => s.qsoStep === 'HUNTER_CALL')
             .map(s => s.callsign)
     })
@@ -193,14 +168,14 @@ export function useQsoGuide(
 
         if (p.phase === 'pick_hunter' && isAllGreen(message)) {
             const firstWord = message.trim().toUpperCase().split(/\s+/)[0] ?? ''
-            const picked = getConversationAiService().getActiveStations()
+            const picked = session.hunters
                 .find(s => s.callsign.toUpperCase() === firstWord)
             if (picked) phase.value = { phase: 'wait_confirm', hunter: picked }
             return
         }
 
         if (p.phase === 'close' && isAllGreen(message)) {
-            const remaining = getConversationAiService().getActiveStations()
+            const remaining = session.hunters
                 .filter(s => s.callsign !== p.hunter.callsign)
             phase.value = remaining.length > 0
                 ? { phase: 'wait_hunters' }
@@ -216,7 +191,7 @@ export function useQsoGuide(
         if (p.phase === 'wait_hunters' || p.phase === 'cq') {
             if (isAnyoneCalling()) phase.value = { phase: 'pick_hunter' }
             // The last hunter's sign-off, with nobody left on frequency
-            else if (activeStations().length === 0) phase.value = { phase: 'cq' }
+            else if (session.hunters.length === 0) phase.value = { phase: 'cq' }
             return
         }
 
@@ -225,7 +200,7 @@ export function useQsoGuide(
         // checking whether the AI service already has the hunter in HUNTER_RST state, which
         // only happens after a successful exchange start. Skip wait_confirm entirely.
         if (p.phase === 'pick_hunter') {
-            const hunter = getConversationAiService().getActiveStations().find(
+            const hunter = session.hunters.find(
                 s => s.callsign === originator && s.qsoStep === 'HUNTER_RST',
             )
             if (hunter) phase.value = { phase: 'close', hunter }
@@ -233,7 +208,7 @@ export function useQsoGuide(
         }
 
         if (p.phase === 'close' && originator === p.hunter.callsign) {
-            const remaining = getConversationAiService().getActiveStations()
+            const remaining = session.hunters
                 .filter(s => s.callsign !== p.hunter.callsign)
             phase.value = remaining.length > 0
                 ? { phase: 'wait_hunters' }

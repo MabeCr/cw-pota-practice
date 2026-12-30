@@ -1,7 +1,6 @@
 <script lang="ts" setup>
-import { ref, reactive, useTemplateRef, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
-import { useChatStore } from '../stores/chatStore';
-import { getConversationAiService } from '@/services/conversationAiService';
+import { ref, computed, reactive, useTemplateRef, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
+import type { ActivationSession } from '@/session/activationSession';
 import { useMorse, suspendAudio, startBackgroundNoise } from '@/composables/useMorse';
 import KeyerComponent from '@/components/KeyerComponent.vue';
 import GuidedInput from '@/components/GuidedInput.vue';
@@ -10,33 +9,17 @@ import { useQsoGuide } from '@/composables/useQsoGuide';
 import { normalizeProsigns } from '@/utils/prosigns';
 import type { MorseTimeline } from '@/utils/morseTimeline';
 
-const props = defineProps<{
-    readonly?: boolean
-    activationId: string
-    parkCallsign?: string
-    parkState?: string
-    parkReference?: string
-}>()
+// The session must not change while mounted — give the component a :key if it can
+const props = defineProps<{ session: ActivationSession }>()
 const settings = useSettingsStore()
 
-const chatStore = useChatStore();
-const conversationAiService = getConversationAiService();
 const { playMorse, volume, isMuted, setVolume, toggleMute } = useMorse();
 
-// Cache each hunter's audio config on first message so "EE" (sent after
-// the station is removed from the active list) still uses the right settings.
-const stationAudioCache = new Map<string, { frequency: number; wpm: number }>();
-
 const message = ref('');
-const activeHuntersCount = ref(conversationAiService.getActiveStations().length);
+const messages = computed(() => props.session.messages);
+const readonly = computed(() => props.session.readonly);
 
-const { expectedText, hintLabel, callerCallsigns, onUserSend, onHunterMessage } = useQsoGuide(
-    props.activationId,
-    props.parkCallsign ?? settings.callsign,
-    props.parkState ?? '',
-    props.parkReference ?? '',
-    message,
-)
+const { expectedText, hintLabel, callerCallsigns, onUserSend, onHunterMessage } = useQsoGuide(props.session, message)
 
 function onKeyerCharacter(char: string): void {
     // Drop a leading space: the keyer's inter-word timer can fire after the user
@@ -71,7 +54,7 @@ const identifiedCalls = reactive(new Set<string>());
 
 // Pre-fill history that was already in the store when this component mounted —
 // those messages have already been seen so they should appear instantly.
-chatStore.messages.forEach((msg, index) => {
+messages.value.forEach((msg, index) => {
   if (msg.originator !== 'You') {
     displayedText[index] = msg.message;
     identifiedCalls.add(msg.originator);
@@ -94,21 +77,15 @@ function revealWithAudio(index: number, fullText: string, timeline: MorseTimelin
   revealAt(timeline.duration, onComplete);
 }
 
-let lastAnimatedIndex = chatStore.messages.length - 1;
+let lastAnimatedIndex = messages.value.length - 1;
 
 watch(
-  () => chatStore.messages.length,
+  () => messages.value.length,
   (newLength) => {
     for (let i = lastAnimatedIndex + 1; i < newLength; i++) {
-      const msg = chatStore.messages[i];
+      const msg = messages.value[i];
       if (msg && msg.originator !== 'You') {
-        if (!stationAudioCache.has(msg.originator)) {
-          const station = conversationAiService.getActiveStations().find(s => s.callsign === msg.originator);
-          if (station) {
-            stationAudioCache.set(msg.originator, { frequency: station.frequency, wpm: station.wpm });
-          }
-        }
-        const audio = stationAudioCache.get(msg.originator);
+        const audio = props.session.voiceOf(msg.originator);
         const timeline = playMorse(msg.message, audio?.wpm, audio?.frequency);
         revealWithAudio(i, msg.message, timeline, () => {
           identifiedCalls.add(msg.originator);
@@ -123,22 +100,14 @@ watch(
 const chatContainer = useTemplateRef('chatContainer');
 
 function sendMessage() {
-  if (props.readonly) return;
+  if (readonly.value) return;
   if (message.value.trim()) {
     const raw = message.value.trim();
     if (settings.guidedQsos) onUserSend(raw);
-    chatStore.addMessage('You', normalizeProsigns(raw));
+    props.session.send(normalizeProsigns(raw));
     message.value = '';
   }
 }
-
-watch(
-  () => conversationAiService.getActiveStations(),
-  () => {
-    activeHuntersCount.value = conversationAiService.getActiveStations().length;
-  },
-  { deep: true }
-);
 
 onMounted(() => {
   startBackgroundNoise();
@@ -150,7 +119,7 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => chatStore.messages.length,
+  () => messages.value.length,
   async () => {
     await nextTick();
     const container = chatContainer.value;
@@ -175,7 +144,7 @@ watch(
       data-tutorial="chat-area"
     >
       <div
-        v-for="(msg, index) in chatStore.messages"
+        v-for="(msg, index) in messages"
         :key="index"
         class="chat-message"
         :class="msg.originator === 'You' ? 'message-self' : 'message-other'"
@@ -189,7 +158,7 @@ watch(
       Messages hidden
     </div>
     <div class="qso-status-header">
-      <span class="active-hunters">Active Hunters: {{ activeHuntersCount }}</span>
+      <span class="active-hunters">Active Hunters: {{ session.hunters.length }}</span>
     </div>
     <div class="input-container" :class="{ 'input-container--disabled': readonly }">
       <GuidedInput
