@@ -190,7 +190,7 @@ watch(() => props.qsoList.length, async () => {
             <td v-if="showValidation" class="correct-cell">
               <span v-if="qso.correct === null"  class="correct-pending" title="Revealed when activation ends">?</span>
               <span v-else-if="qso.correct === true"  class="correct-yes">✓</span>
-              <span v-else-if="qso.correct === false" class="correct-no">✗</span>
+              <span v-else-if="qso.correct === false" class="correct-no" :title="qso.mistakes?.length ? `Check: ${qso.mistakes.join(', ')}` : undefined">✗</span>
             </td>
             <td class="action-cell">
               <button

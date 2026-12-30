@@ -130,7 +130,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
         id: 'volume',
         target: '[data-tutorial="volume-control"]',
         title: 'Audio Controls',
-        body: "Hunters respond in CW over simulated audio. Use the volume slider to adjust the level, or click the speaker icon to mute. Try turning up the volume so you can hear N9MET when they call back.",
+        body: "Hunters respond in CW over simulated audio. The radio panel shows how strong they are and controls what you hear. Use the volume slider to adjust the level, or click the speaker icon to mute. Try turning up the volume so you can hear N9MET when they call back.",
         placement: 'top',
         blockBackground: true,
     },

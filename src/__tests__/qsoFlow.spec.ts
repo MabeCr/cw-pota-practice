@@ -32,7 +32,7 @@ async function setup() {
         await vi.advanceTimersByTimeAsync(waitMs)
     }
     const heard = () => session.messages.filter(m => m.originator !== 'You')
-    const guide = () => useQsoGuide(session, ref(''))
+    const guide = (typed = '') => useQsoGuide(session, ref(typed))
     const saved = (id: string): Activation =>
         JSON.parse(localStorage.getItem('cw-pota-activations')!).find((a: Activation) => a.id === id)
     return {
@@ -135,6 +135,37 @@ describe('leaving mid-exchange', () => {
         t.open(id)
         await t.send('AGN?')
         expect(t.heard().map(m => m.message)).toEqual(['<BK> UR 5NN OH <BK>', '<BK> UR 5NN OH <BK>'])
+    })
+})
+
+describe('power and signal', () => {
+    it('brings fewer callers at low power, but someone answers by the 5th CQ', async () => {
+        const t = await setup() // random is 0.9: above the 5 W chance, below the 100 W one
+        t.settings.setPowerWatts(5)
+        const session = t.open(t.create())
+        for (let i = 0; i < 4; i++) await t.send('CQ POTA')
+        expect(session.hunters).toHaveLength(0)
+        await t.send('CQ POTA')
+        expect(session.hunters).toHaveLength(1)
+    })
+
+    it('costs you about 2 S-units in their report at 5 W', async () => {
+        const reportAt = async (watts: number) => {
+            const t = await setup()
+            vi.mocked(Math.random).mockReturnValue(0.5) // no jitter; T is always 9
+            t.settings.setPowerWatts(watts)
+            t.open(t.create([{ ...hunter('W1AW'), signal: 7 }]))
+            await t.send('W1AW 579 OH <BK>')
+            return t.heard()[0]!.message
+        }
+        expect(await reportAt(100)).toContain('UR 57N')
+        expect(await reportAt(5)).toContain('UR 55N')
+    })
+
+    it('suggests the report that matches their signal', async () => {
+        const t = await setup()
+        t.open(t.create([{ ...hunter('W1AW'), signal: 5 }]))
+        expect(t.guide('W1AW').expectedText.value).toContain('UR 559 559')
     })
 })
 
@@ -255,6 +286,19 @@ describe('validation', () => {
         t.activations.addQso(id, qso('W1AW', '5NN'))
         expect(t.activations.getById(id)!.qsoList.map(q => q.correct)).toEqual([false, true])
     })
+
+    it.each([['599', false], ['579', true], ['339', true], ['559', true]])(
+        'checks a sent %s against an S5 signal, with 2 S-units of slack', async (sentRST, correct) => {
+            const t = await setup()
+            t.settings.setQsoValidation('immediate')
+            const id = t.create()
+            t.activations.addGroundTruth(id, { ...truth, signal: 5 })
+            t.activations.addQso(id, { ...qso('W1AW'), sentRST })
+            const logged = t.activations.getById(id)!.qsoList[0]!
+            expect(logged.correct).toBe(correct)
+            expect(logged.mistakes).toEqual(correct ? [] : ['Sent RST (they were S5)'])
+        },
+    )
 
     it('reveals a miscopied callsign only when the activation ends', async () => {
         const t = await setup()

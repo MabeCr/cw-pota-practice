@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia';
 import type { QsoValidationMode } from '@/types/activation';
+import { FILTER_WIDE } from '@/audio/receiver';
+import { MAX_POWER_WATTS } from '@/audio/signal';
 
 export type KeyerType = 'straight' | 'iambic-a' | 'iambic-b';
 export type ChatVisibility = 'show' | 'blur' | 'hide';
@@ -32,6 +34,9 @@ function defaultState() {
         hunterMaxWpm:   (saved.hunterMaxWpm   as number) ?? 20,
         hunterCount:    (saved.hunterCount    as number) ?? 3,
         noiseLevel:     (saved.noiseLevel     as number) ?? 15,
+        powerWatts:     (saved.powerWatts     as number) ?? MAX_POWER_WATTS,
+        filterWidth:    (saved.filterWidth    as number) ?? FILTER_WIDE,  // Hz
+        filterCenter:   (saved.filterCenter   as number) ?? 600,          // Hz
         ditKey:         (saved.ditKey         as string)         ?? 'BracketLeft',
         dahKey:         (saved.dahKey         as string)         ?? 'BracketRight',
         keyerType:      (saved.keyerType      as KeyerType)      ?? 'iambic-a' as KeyerType,
@@ -75,6 +80,15 @@ export const useSettingsStore = defineStore('settings', {
         },
         setNoiseLevel(value: number) {
             this.noiseLevel = value;
+            saveToStorage(this.$state);
+        },
+        setPowerWatts(value: number) {
+            this.powerWatts = value;
+            saveToStorage(this.$state);
+        },
+        setFilter(width: number, center: number) {
+            this.filterWidth = width;
+            this.filterCenter = center;
             saveToStorage(this.$state);
         },
         setDitKey(value: string) {

@@ -3,7 +3,11 @@ import type { Station } from "@/types/station";
 import { useQsoUtils } from "@/composables/useQsoUtils";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { US_STATES } from "@/constants/states";
+import { answerChance, powerLoss } from "@/audio/signal";
 import { getRandomParkForState } from "@/composables/usePotaParks";
+
+// Most hunters are solid copy, a few are down near the noise
+const SIGNALS = [3, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9];
 
 // Replaces the random hunters with fixed ones, one at a time
 export interface HunterScript {
@@ -148,30 +152,12 @@ export class HunterEngine {
         }
 
         const settings = useSettingsStore();
-        const maxHunters = settings.hunterCount;
-
-        if (settings.realisticCq) {
-            this.cqCount++;
-            // Probability grows 20% per CQ: 20% on first call, guaranteed by the 5th.
-            const probability = Math.min(1.0, this.cqCount * 0.20);
-            const slots = maxHunters - this.stations.length;
-            let spawned = 0;
-            for (let i = 0; i < slots; i++) {
-                if (Math.random() < probability) {
-                    this.stations.push(this.createHunter());
-                    spawned++;
-                }
-            }
-            // Hard guarantee: if nothing spawned by CQ #5, force at least one hunter
-            if (spawned === 0 && this.cqCount >= 5 && slots > 0) {
-                this.stations.push(this.createHunter());
-            }
-        } else {
-            // Normal mode: always fill all available slots immediately
-            const needed = maxHunters - this.stations.length;
-            for (let i = 0; i < needed; i++) {
-                this.stations.push(this.createHunter());
-            }
+        this.cqCount++;
+        const slots = settings.hunterCount - this.stations.length;
+        const spawned = this.spawnHunters(slots, settings.realisticCq);
+        // However weak the signal, somebody answers by the 5th CQ
+        if (spawned === 0 && this.cqCount >= 5 && slots > 0) {
+            this.stations.push(this.createHunter());
         }
 
         // All hunters (existing + newly spawned) re-call with independent random delays
@@ -186,13 +172,22 @@ export class HunterEngine {
     private trySpawnWaitingHunters(): void {
         const settings = useSettingsStore();
         if (!settings.realisticCq) return;
-        const probability = Math.min(1.0, this.cqCount * 0.20);
-        const slots = settings.hunterCount - this.stations.length;
+        this.spawnHunters(settings.hunterCount - this.stations.length, true);
+    }
+
+    // Each open slot fills if a hunter is around and can hear you. Realistic CQ makes
+    // them show up gradually: 20% more likely per CQ, certain by the 5th.
+    private spawnHunters(slots: number, gradual: boolean): number {
+        const around = gradual ? Math.min(1, this.cqCount * 0.2) : 1;
+        const probability = around * answerChance(useSettingsStore().powerWatts);
+        let spawned = 0;
         for (let i = 0; i < slots; i++) {
             if (Math.random() < probability) {
                 this.stations.push(this.createHunter());
+                spawned++;
             }
         }
+        return spawned;
     }
 
     private async hunterCallIn(hunter: Station): Promise<void> {
@@ -232,7 +227,7 @@ export class HunterEngine {
                 hunter.qsoStep = 'ACTIVATOR_RST';
                 if (!(await this.replyDelay())) return;
 
-                const rst = this.generateRST();
+                const rst = this.generateRST(hunter);
                 const stateCode = hunter.state.code.toUpperCase();
                 const parkRef = hunter.park2parkID?.replace(/^US-/, 'K') ?? null
                 const msg = parkRef
@@ -246,6 +241,7 @@ export class HunterEngine {
                     rst,
                     stateCode,
                     park2parkId: hunter.park2parkID,
+                    signal: hunter.signal,
                 });
 
             } else if (this.isAddressingAnotherHunter(userMessage, hunterCall)) {
@@ -383,11 +379,13 @@ export class HunterEngine {
         return new RegExp(`^${regexStr}$`, 'i').test(str);
     }
 
-    private generateRST(): string {
+    // Their report of you. The path is the same both ways, so it follows how strong
+    // they are here, less whatever your power setting costs you.
+    private generateRST(hunter: Station): string {
         if (this.script) return this.script.rst;
-        const sOptions = [5, 7, 8, 9, 9, 9];
         const tOptions = [7, 7, 9, 9];
-        const s = sOptions[Math.floor(Math.random() * sOptions.length)]!;
+        const heard = (hunter.signal ?? 9) - powerLoss(useSettingsStore().powerWatts) + Math.random() * 2 - 1;
+        const s = Math.min(9, Math.max(1, Math.round(heard)));
         const t = tOptions[Math.floor(Math.random() * tOptions.length)]!;
         const format9 = (n: number) => n === 9 && Math.random() < 0.95 ? 'N' : String(n);
         return `5${format9(s)}${format9(t)}`;
@@ -418,6 +416,7 @@ export class HunterEngine {
             qsoStep: 'CQ',
             frequency,
             wpm,
+            signal: SIGNALS[Math.floor(Math.random() * SIGNALS.length)]!,
         };
     }
 }

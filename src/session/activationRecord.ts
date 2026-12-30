@@ -60,16 +60,25 @@ function findGroundTruth(activation: Activation, callsign: string): GroundTruthE
     return entries[entries.length - 1]
 }
 
-function isCorrect(activation: Activation, qso: QSO): boolean {
+// The report you send is a judgement call, so allow for some error reading the meter
+const SENT_S_TOLERANCE = 2
+
+function validate(activation: Activation, qso: QSO): QSO {
+    const mistakes: string[] = []
     const gt = findGroundTruth(activation, qso.theirCall)
-    // No match means the callsign was miscopied (or never worked) — that's a mistake too
-    if (!gt) return false
-    const rstOk   = normalizeRst(qso.receivedRST) === normalizeRst(gt.rst)
-    const stateOk = qso.theirState.toUpperCase() === gt.stateCode.toUpperCase()
-    const parkOk  = gt.park2parkId
-        ? normalizePark(qso.theirPark ?? '') === normalizePark(gt.park2parkId)
-        : true
-    return rstOk && stateOk && parkOk
+    if (!gt) {
+        // Miscopied, or never worked
+        mistakes.push('Callsign')
+    } else {
+        if (normalizeRst(qso.receivedRST) !== normalizeRst(gt.rst)) mistakes.push('Rcvd RST')
+        if (gt.signal !== undefined) {
+            const sentS = Number(normalizeRst(qso.sentRST)[1])
+            if (Math.abs(sentS - gt.signal) > SENT_S_TOLERANCE) mistakes.push(`Sent RST (they were S${gt.signal})`)
+        }
+        if (qso.theirState.toUpperCase() !== gt.stateCode.toUpperCase()) mistakes.push('State')
+        if (gt.park2parkId && normalizePark(qso.theirPark ?? '') !== normalizePark(gt.park2parkId)) mistakes.push('Park')
+    }
+    return { ...qso, correct: mistakes.length === 0, mistakes }
 }
 
 function annotateQso(activation: Activation, qso: QSO): QSO {
@@ -77,7 +86,7 @@ function annotateQso(activation: Activation, qso: QSO): QSO {
     if (!mode || mode === 'none') return qso
     // completed: reveal only after activation has ended
     const revealed = mode === 'immediate' || activation.endedAt !== null
-    return { ...qso, correct: revealed ? isCorrect(activation, qso) : null }
+    return revealed ? validate(activation, qso) : { ...qso, correct: null }
 }
 
 // ── Log changes ───────────────────────────────────────────────────────────────
@@ -105,7 +114,7 @@ export function endActivation(activation: Activation): void {
     if (activation.validationMode !== 'completed') return
     // Reveal the QSOs still pending (null); undefined means they were never validated
     activation.qsoList = activation.qsoList.map(qso =>
-        qso.correct === null ? { ...qso, correct: isCorrect(activation, qso) } : qso
+        qso.correct === null ? validate(activation, qso) : qso
     )
 }
 

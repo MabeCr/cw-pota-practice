@@ -7,6 +7,7 @@ export interface GroundTruthEntry {
   rst: string
   stateCode: string
   park2parkId: string | null
+  signal?: number  // how strong they were, S1–S9
 }
 
 export interface QSO {
@@ -17,6 +18,7 @@ export interface QSO {
   theirState: string
   theirPark?: string
   correct?: boolean | null  // undefined=no validation, null=pending reveal, true/false=result
+  mistakes?: string[]       // what was wrong, when correct is false
 }
 
 export interface ChatMessage {

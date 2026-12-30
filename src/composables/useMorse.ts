@@ -1,6 +1,8 @@
 import { ref } from 'vue'
 import { MORSE_CODE } from '@/constants/morse'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { Receiver, type ReceiverFilter } from '@/audio/receiver'
+import { FULL_SCALE_S, signalToGain } from '@/audio/signal'
 import { buildMorseTimeline, type MorseTimeline } from '@/utils/morseTimeline'
 
 const WPM = 15;
@@ -11,6 +13,7 @@ const FREQUENCY = 600; // Hz — 600 is a typical CW sidetone pitch
 let audioContext: AudioContext | null = null;
 let compressor: DynamicsCompressorNode | null = null;
 let masterGain: GainNode | null = null;
+let receiver: Receiver | null = null;
 
 let noiseSource: AudioBufferSourceNode | null = null;
 let noiseGain: GainNode | null = null;
@@ -32,24 +35,13 @@ function startNoise(ctx: AudioContext, target: AudioNode): void {
     const data = buffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
 
-    // HP + LP chain: simulate receiver bandwidth (≈200 Hz – 3 kHz)
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.setValueAtTime(200, ctx.currentTime);
-
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(3000, ctx.currentTime);
-
     noiseGain = ctx.createGain();
     applyNoiseLevel();
 
     noiseSource = ctx.createBufferSource();
     noiseSource.buffer = buffer;
     noiseSource.loop = true;
-    noiseSource.connect(hp);
-    hp.connect(lp);
-    lp.connect(noiseGain);
+    noiseSource.connect(noiseGain); // the receiver's filter limits its bandwidth
     noiseGain.connect(target);
     noiseSource.start();
 }
@@ -74,7 +66,8 @@ function applyVolume(): void {
     }
 }
 
-export function getAudioGraph(): { ctx: AudioContext; target: AudioNode } {
+// target: for your own sidetone. receiver: for anything heard off the air.
+export function getAudioGraph(): { ctx: AudioContext; target: AudioNode; receiver: Receiver } {
     if (!audioContext || audioContext.state === 'closed') {
         noiseSource = null;
         noiseGain = null;
@@ -90,11 +83,14 @@ export function getAudioGraph(): { ctx: AudioContext; target: AudioNode } {
 
         compressor.connect(masterGain);
         masterGain.connect(audioContext.destination);
+
+        const { filterWidth, filterCenter } = useSettingsStore();
+        receiver = new Receiver(audioContext, masterGain, { width: filterWidth, center: filterCenter });
     } else if (audioContext.state === 'suspended') {
         void audioContext.resume();
     }
-    startNoise(audioContext, compressor!);
-    return { ctx: audioContext, target: compressor! };
+    startNoise(audioContext, receiver!.input);
+    return { ctx: audioContext, target: compressor!, receiver: receiver! };
 }
 
 export function startBackgroundNoise(): void {
@@ -104,6 +100,18 @@ export function startBackgroundNoise(): void {
 export function setNoiseLevel(level: number): void {
     useSettingsStore().setNoiseLevel(level);
     applyNoiseLevel();
+}
+
+export function setFilter(change: Partial<ReceiverFilter>): void {
+    const settings = useSettingsStore();
+    const filter = { width: settings.filterWidth, center: settings.filterCenter, ...change };
+    settings.setFilter(filter.width, filter.center);
+    receiver?.setFilter(filter);
+}
+
+// What the S-meter shows, in S-units
+export function readSignal(): number {
+    return receiver?.readSignal() ?? 0;
 }
 
 export function suspendAudio(): void {
@@ -121,8 +129,8 @@ export function useMorse() {
             .join(' ')
 
     // Returns the timeline being played so callers can keep text in step with the audio
-    const playMorse = (text: string, wpm: number = WPM, frequency: number = FREQUENCY): MorseTimeline => {
-        const { ctx, target } = getAudioGraph();
+    const playMorse = (text: string, wpm: number = WPM, frequency: number = FREQUENCY, signal: number = FULL_SCALE_S): MorseTimeline => {
+        const { ctx, receiver } = getAudioGraph();
         const settings = useSettingsStore();
         const RAMP_TIME = settings.rampTime / 1000;
         const timeline = buildMorseTimeline(text, wpm);
@@ -131,12 +139,15 @@ export function useMorse() {
         const gain = ctx.createGain();
 
         // QSB (band fading): 5% chance per transmission when enabled.
-        // Insert a slow-fading gain node between the timing gain and the compressor
+        // Insert a slow-fading gain node between the timing gain and the receiver
         // so the signal dips mid-message and then recovers — audible but harder to copy.
+        const strength = ctx.createGain();
+        strength.gain.value = signalToGain(signal);
+        strength.connect(receiver.input);
         const outputNode: AudioNode = (() => {
-            if (!settings.qsbEnabled || Math.random() >= 0.05) return target
+            if (!settings.qsbEnabled || Math.random() >= 0.05) return strength
             const qsbGain = ctx.createGain()
-            qsbGain.connect(target)
+            qsbGain.connect(strength)
             const t0 = ctx.currentTime
             qsbGain.gain.setValueAtTime(1.0, t0)
             qsbGain.gain.setValueAtTime(1.0, t0 + 0.35)          // hold full strength briefly

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildMorseTimeline } from '@/utils/morseTimeline'
 import { normalizeProsigns } from '@/utils/prosigns'
+import { bandpassKernel, passband, FILTER_WIDE } from '@/audio/receiver'
+import { answerChance, peakToSignal, signalToGain } from '@/audio/signal'
 import { useQsoUtils } from '@/composables/useQsoUtils'
 
 describe('buildMorseTimeline', () => {
@@ -25,6 +27,41 @@ describe('normalizeProsigns', () => {
     it('handles both typed and keyed BK', () => {
         expect(normalizeProsigns('BK TU <BK>')).toBe('<BK> TU <BK>')
         expect(normalizeProsigns('W1BK')).toBe('W1BK')
+    })
+})
+
+describe('receiver filter', () => {
+    const RATE = 48000
+    // Gain of the filter at one frequency, in dB
+    function response(width: number, center: number, freq: number): number {
+        const kernel = bandpassKernel(RATE, ...passband({ width, center }))
+        let re = 0, im = 0
+        kernel.forEach((k, n) => {
+            re += k * Math.cos(2 * Math.PI * freq * n / RATE)
+            im += k * Math.sin(2 * Math.PI * freq * n / RATE)
+        })
+        return 20 * Math.log10(Math.hypot(re, im))
+    }
+
+    it('passes a station on pitch at full strength at every width', () => {
+        for (const width of [FILTER_WIDE, 500, 250, 100]) expect(response(width, 600, 600)).toBeCloseTo(0, 0)
+    })
+
+    it('removes a neighbour outside a narrow filter but keeps it when wide', () => {
+        expect(response(100, 600, 700)).toBeLessThan(-50)
+        expect(response(FILTER_WIDE, 600, 700)).toBeCloseTo(0, 1)
+    })
+})
+
+describe('signal scale', () => {
+    it('the meter reads back the strength a station was given', () => {
+        for (let s = 1; s <= 9; s++) expect(peakToSignal(signalToGain(s))).toBeCloseTo(s)
+        expect(peakToSignal(0)).toBe(0)
+    })
+
+    it('everyone hears 100 W and some hear 5 W', () => {
+        expect(answerChance(100)).toBe(1)
+        expect(answerChance(5)).toBeCloseTo(0.4)
     })
 })
 

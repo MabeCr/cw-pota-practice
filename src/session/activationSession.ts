@@ -14,7 +14,7 @@ export interface SessionOptions {
     script?: HunterScript
 }
 
-export interface StationVoice { frequency: number; wpm: number }
+export interface StationVoice { frequency: number; wpm: number; signal?: number }
 
 // One activation being operated: its log, its conversation and the hunters on
 // frequency. Holds no app-wide state, so separate sessions can't affect each other.
@@ -76,7 +76,7 @@ export class ActivationSession {
     }
 
     private receive(station: Station, message: string): void {
-        this.voices.set(station.callsign, { frequency: station.frequency, wpm: station.wpm })
+        this.voices.set(station.callsign, { frequency: station.frequency, wpm: station.wpm, signal: station.signal })
         this.record.chatHistory.push({ originator: station.callsign, message })
         this.persist()
     }

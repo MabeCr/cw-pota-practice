@@ -30,11 +30,12 @@ function charMatches(typed: string, expected: string): boolean {
 function buildResponseText(hunter: Station, activationState: string, activationPark: string): string {
     const greeting = getGreeting()
     const state = activationState.toUpperCase()
+    const rst = `5${hunter.signal ?? 9}9`
     if (hunter.park2parkID) {
         const park = activationPark.replace(/^US-/, 'K')
-        return `${hunter.callsign} TU ${greeting} UR 599 599 ${state} ${state} ${park} ${park} BK`
+        return `${hunter.callsign} TU ${greeting} UR ${rst} ${rst} ${state} ${state} ${park} ${park} BK`
     }
-    return `${hunter.callsign} TU ${greeting} UR 599 599 ${state} ${state} BK`
+    return `${hunter.callsign} TU ${greeting} UR ${rst} ${rst} ${state} ${state} BK`
 }
 
 export function useQsoGuide(session: ActivationSession, typedMessage: Ref<string>) {

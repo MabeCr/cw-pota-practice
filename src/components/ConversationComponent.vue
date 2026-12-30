@@ -2,6 +2,7 @@
 import { ref, computed, reactive, useTemplateRef, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
 import type { ActivationSession } from '@/session/activationSession';
 import { useMorse, suspendAudio, startBackgroundNoise } from '@/composables/useMorse';
+import RadioPanel from '@/components/RadioPanel.vue';
 import KeyerComponent from '@/components/KeyerComponent.vue';
 import GuidedInput from '@/components/GuidedInput.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -13,7 +14,7 @@ import type { MorseTimeline } from '@/utils/morseTimeline';
 const props = defineProps<{ session: ActivationSession }>()
 const settings = useSettingsStore()
 
-const { playMorse, volume, isMuted, setVolume, toggleMute } = useMorse();
+const { playMorse } = useMorse();
 
 const message = ref('');
 const messages = computed(() => props.session.messages);
@@ -86,7 +87,7 @@ watch(
       const msg = messages.value[i];
       if (msg && msg.originator !== 'You') {
         const audio = props.session.voiceOf(msg.originator);
-        const timeline = playMorse(msg.message, audio?.wpm, audio?.frequency);
+        const timeline = playMorse(msg.message, audio?.wpm, audio?.frequency, audio?.signal);
         revealWithAudio(i, msg.message, timeline, () => {
           identifiedCalls.add(msg.originator);
           if (settings.guidedQsos) onHunterMessage(msg.originator);
@@ -133,9 +134,7 @@ watch(
 
 <template>
   <div class="conversation-input-container">
-    <div class="chat-header">
-      <h2 class="chat-title">Activation Chat</h2>
-    </div>
+    <RadioPanel />
     <div
       v-if="settings.chatVisibility !== 'hide'"
       class="chat-container"
@@ -184,21 +183,6 @@ watch(
       </div>
     </div>
 
-    <div class="volume-control" data-tutorial="volume-control">
-      <button class="mute-button" @click="toggleMute" :title="isMuted ? 'Unmute' : 'Mute'">
-        {{ isMuted ? '🔇' : '🔊' }}
-      </button>
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        :value="volume"
-        @input="setVolume(parseFloat(($event.target as HTMLInputElement).value))"
-        class="volume-slider"
-      />
-    </div>
-
     <KeyerComponent @character="onKeyerCharacter" @delete-word="onKeyerDeleteWord" @send="sendMessage" />
   </div>
 </template>
@@ -208,25 +192,11 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  height: 80vh;
+  height: 100%;
   width: 100%;
-  padding-top: 20px;
+  padding: 20px 0 16px;
   box-sizing: border-box;
-}
-
-.chat-header {
-  width: 80%;
-  margin-bottom: 14px;
-  flex-shrink: 0;
-}
-
-.chat-title {
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin: 0;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  overflow-y: auto;
 }
 
 .chat-container {
@@ -239,8 +209,9 @@ watch(
   border-radius: 6px;
   font-size: 16px;
   resize: none;
-  height: 100%;
+  min-height: 140px; /* stay readable on short screens; the column scrolls instead */
   width: 80%;
+  box-sizing: border-box;
   background: var(--bg-surface);
 }
 
@@ -351,8 +322,9 @@ watch(
   justify-content: center;
   width: 100%;
   max-width: 80%;
+  box-sizing: border-box;
   margin-bottom: 10px;
-  padding: 10px;
+  padding: 6px 10px;
   background-color: var(--bg-surface-alt);
   border-radius: 5px;
   font-size: 14px;
@@ -363,30 +335,6 @@ watch(
   color: var(--text-secondary);
 }
 
-.volume-control {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 80%;
-  max-width: 80%;
-  margin-top: 12px;
-}
-
-.mute-button {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 20px;
-  padding: 0;
-  line-height: 1;
-}
-
-.volume-slider {
-  flex: 1;
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-
 /* ── Mobile overrides ────────────────────────────────────────────── */
 
 @media (max-width: 768px) {
@@ -395,11 +343,9 @@ watch(
     padding-top: 12px;
   }
 
-  .chat-header,
   .chat-container,
   .chat-hidden-placeholder,
   .chat-input,
-  .volume-control,
   .qso-status-header {
     width: 95%;
     max-width: 95%;

@@ -9,6 +9,7 @@ export const TUTORIAL_SCRIPT: HunterScript = {
         qsoStep: 'CQ',
         frequency: 700,
         wpm: 15,
+        signal: 9,
     }),
     rst: '5NN',
     replyDelayMs: () => 500 + Math.random() * 400,
